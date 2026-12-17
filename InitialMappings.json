@@ -1,0 +1,87 @@
+[
+  {
+    "id": "3ed38521-898f-4c8f-9c42-bac57ce41963",
+    "trigger": {
+      "fingers": 3,
+      "motion": "tap"
+    },
+    "action": {
+      "key": {
+        "_0": {
+          "keyCode": 21,
+          "modifiers": 1441792,
+          "key": "4"
+        }
+      }
+    },
+    "enabled": true
+  },
+  {
+    "id": "d6231bbb-80fa-408e-86d8-097e44b55a23",
+    "trigger": {
+      "fingers": 3,
+      "motion": "left"
+    },
+    "action": {
+      "key": {
+        "_0": {
+          "keyCode": 8,
+          "modifiers": 1048576,
+          "key": "C"
+        }
+      }
+    },
+    "enabled": true
+  },
+  {
+    "id": "8da56e56-0b5b-4b58-b0a4-dfb9003b3917",
+    "trigger": {
+      "fingers": 3,
+      "motion": "right"
+    },
+    "action": {
+      "key": {
+        "_0": {
+          "keyCode": 9,
+          "modifiers": 1048576,
+          "key": "V"
+        }
+      }
+    },
+    "enabled": true
+  },
+  {
+    "id": "4f5a1e93-6649-4359-9228-6808a066d710",
+    "trigger": {
+      "fingers": 4,
+      "motion": "tap"
+    },
+    "action": {
+      "key": {
+        "_0": {
+          "keyCode": 36,
+          "modifiers": 0,
+          "key": "Return"
+        }
+      }
+    },
+    "enabled": true
+  },
+  {
+    "id": "bd184037-7752-4d20-8c90-e2493c6f8d49",
+    "trigger": {
+      "fingers": 3,
+      "motion": "up"
+    },
+    "action": {
+      "key": {
+        "_0": {
+          "keyCode": 0,
+          "modifiers": 1048576,
+          "key": "A"
+        }
+      }
+    },
+    "enabled": true
+  }
+]
