@@ -1,3 +1,5 @@
+<img src="assets/AppIcon.svg" alt="Easy Tracker" width="96" height="96">
+
 # Easy Tracker
 
 **Mac 触控板手势管理工具 · A trackpad gesture manager for macOS**
