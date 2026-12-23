@@ -9,46 +9,97 @@ enum Performer {
   #if VERIFY
     static var events = [[Int]]()
   #endif
-  /// Taps and swipes: run once.
-  static func run(_ action: Action) {
-    begin(action)
-    end(action)
-  }
-
-  /// Holds: a key stays down until `end`. Other actions run once when the hold starts.
-  static func begin(_ action: Action) {
-    switch action {
-    case .key(let combo): post(combo, down: true)
-    case .shortcut, .open: break
+  #if VERIFY
+  static var fail = false
+  #endif
+  // Prepare both edges before posting. CGEvent.post has no delivery receipt.
+  static func begin(_ action: Action) -> (() -> Void)? {
+    guard case .key(let combo) = action else {
+      Panel.shared.status = "不支持此动作"
+      return nil
     }
-  }
-
-  static func end(_ action: Action) {
-    if case .key(let combo) = action { post(combo, down: false) }
-  }
-
-  private static func post(_ combo: KeyCombo, down: Bool) {
     #if VERIFY
-      events.append([Int(combo.keyCode), Int(combo.modifiers), down ? 1 : 0])
+    guard !fail else { Panel.shared.status = "未投递 · 模拟失败"; return nil }
+    let pair = [Int(combo.keyCode), Int(combo.modifiers)]
+    events.append(pair + [1])
+    return { events.append(pair + [0]) }
     #else
+    guard AXIsProcessTrusted(),
+      let down = event(combo, down: true), let up = event(combo, down: false)
+    else { Panel.shared.status = "未投递 · 权限或按键事件不可用"; return nil }
+    down.post(tap: .cghidEventTap)
+    return { up.post(tap: .cghidEventTap) }
+    #endif
+  }
+  #if !VERIFY
+  private static func event(_ combo: KeyCombo, down: Bool) -> CGEvent? {
       guard let event = CGEvent(keyboardEventSource: nil, virtualKey: combo.keyCode, keyDown: down)
-      else { return }
+      else { return nil }
       var flags = combo.eventFlags
       if let own = combo.modifierFlag {
         event.type = .flagsChanged
         if down { flags.insert(own) } else { flags = [] }
       }
       event.flags = flags
-      event.post(tap: .cghidEventTap)
-    #endif
+      return event
   }
+  #endif
 
 }
 // MARK: - Gesture detection
 
 @MainActor
 final class Detector {
-  static let shared = Detector()
+  private static var devices = [UInt: Detector]()
+  static func device(_ id: UInt) -> Detector {
+    if let d = devices[id] { return d }
+    let d = Detector()
+    devices[id] = d
+    return d
+  }
+  static func cancelAll() {
+    for d in devices.values { d.cancel() }
+    ScrollGuard.shared.clearContacts()
+  }
+  static func disconnect() {
+    cancelAll()
+    devices.removeAll()
+  }
+  private var cancelled = false
+  private var focus: Focus?
+  private var stable = false
+  private var partialLift = false
+  private var previousTime: Double?
+  func cancel() {
+    let active = sessionStart != nil || cancelled
+    reset()
+    cancelled = active
+  }
+  func receive(_ n: Int, _ point: SIMD2<Float>, _ time: Double, age: Double, id: UInt) {
+    guard age >= 0, age <= 0.15, time.isFinite, point.x.isFinite, point.y.isFinite,
+      previousTime.map({ time >= $0 }) ?? true else {
+      reset()
+      cancelled = n != 0
+      ScrollGuard.shared.drop(id)
+      return
+    }
+    if cancelled {
+      if n == 0 { cancelled = false }
+      return
+    }
+    previousTime = time
+    if n >= 3 && focus == nil {
+      guard let target = Focus.current() else {
+        reset()
+        cancelled = true
+        ScrollGuard.shared.drop(id)
+        return
+      }
+      focus = target
+    }
+    ScrollGuard.shared.contact(n, Panel.shared, id: id)
+    frame(fingers: n, centroid: point, time: time)
+  }
 
   private let maxTapDuration = 0.6  // seconds from first touch to last lift
   /// Seconds of resting fingers before a hold starts. Above the minimum tap, so a tap still fits
@@ -66,47 +117,65 @@ final class Detector {
   private var last: SIMD2<Float>?
   private var reachedAt: Double?
   private var moved = false
-  private var holding: Mapping?
+  private var release: (() -> Void)?
+  private var holdWatch: Task<Void, Never>?
+  private func releaseHold() {
+    holdWatch?.cancel()
+    holdWatch = nil
+    release?()
+    release = nil
+  }
   private var held = false
 
-  func frame(fingers n: Int, centroid: SIMD2<Float>, time t: Double) {
+  private func frame(fingers n: Int, centroid: SIMD2<Float>, time t: Double) {
     let store = Panel.shared
-    ScrollGuard.shared.contact(n, store)
-
+    if release != nil && n != maxFingers { releaseHold() }
     if n > 0, sessionStart == nil {
       sessionStart = t
     }
     if n > maxFingers {
+      stable = false
+      partialLift = false
       maxFingers = n
       anchor = centroid
       reachedAt = t
     }
+    if n < maxFingers { partialLift = true }
     if n == maxFingers, let anchor {
+      if partialLift { cancel(); return }
+      if let reachedAt, t - reachedAt >= 0.045 { stable = true }
       last = centroid
       if simd_distance(centroid, anchor) > moveTolerance { moved = true }
     }
 
-    if holding == nil, !held, n == maxFingers, !moved, let reachedAt, t - reachedAt >= holdDelay,
+    if n >= 3, stable, !held, n == maxFingers, !moved, let reachedAt, t - reachedAt >= holdDelay,
       let mapping = store.executable(Slot(n, "hold"))
     {
-      holding = mapping
       held = true
-      Performer.begin(mapping.action)
-      store.observe(Slot(n, "hold"))
-    } else if let mapping = holding, n < mapping.trigger.fingers {
-      holding = nil
-      Performer.end(mapping.action)
+      guard focus == Focus.current(), focus != nil else { return }
+      release = Performer.begin(mapping.action)
+      if release != nil {
+        holdWatch = Task { [weak self] in
+          while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            guard let self, self.release != nil else { return }
+            if self.focus != Focus.current() { self.cancel(); return }
+          }
+        }
+        store.status = "已请求按下"
+        store.observe(Slot(n, "hold"))
+      }
     }
 
     guard n == 0, let start = sessionStart else { return }
     defer { reset() }
     let duration = t - start
     let delta = (last ?? .zero) - (anchor ?? .zero)
-    guard !held else { return }
+    guard stable, !held, maxFingers >= 3 else { return }
 
     let motion: Motion?
     if !moved {
-      motion = (store.minimum...maxTapDuration).contains(duration) ? .tap : nil
+      motion = (duration >= store.minimum && duration <= maxTapDuration) ? .tap : nil
     } else {
       if maxFingers == 3 && duration <= maxSwipeDuration && delta.y >= 0.165
         && abs(delta.x) * aspect < delta.y * 0.56
@@ -116,14 +185,16 @@ final class Detector {
         motion = duration <= maxSwipeDuration ? Motion.swipe([delta.x * aspect, delta.y]) : nil
       }
     }
-    guard let motion, (2...5).contains(maxFingers) else { return }
+    guard let motion, (3...5).contains(maxFingers) else { return }
     let slot = Slot(maxFingers, motion.rawValue)
     store.observe(slot)
     if let mapping = store.executable(slot) {
       ShortcutHUD.shared.dismiss()
-      Performer.run(mapping.action)
+      guard focus != nil, focus == Focus.current() else { return }
+      guard let up = Performer.begin(mapping.action) else { return }
+      up()
       if case .key(let combo) = mapping.action {
-        store.status = "已发送 " + combo.label
+        store.status = "已请求投递 " + combo.label
         ShortcutHUD.shared.present(combo)
       }
     } else if store.binding(slot) != nil && !store.trusted {
@@ -131,14 +202,41 @@ final class Detector {
     }
   }
   func reset() {
-    if let holding { Performer.end(holding.action) }
+    releaseHold()
+    stable = false
+    partialLift = false
+    previousTime = nil
+    focus = nil
     sessionStart = nil
     maxFingers = 0
     anchor = nil
     last = nil
     reachedAt = nil
     moved = false
-    holding = nil
     held = false
   }
+}
+
+struct Focus: Equatable {
+  #if VERIFY
+  static var simulated: Focus? = Focus(pid: 1, window: 1)
+  let pid: Int
+  let window: Int
+  @MainActor static func current() -> Focus? { simulated }
+  #else
+  let pid: pid_t
+  let window: AXUIElement
+  static func == (lhs: Focus, rhs: Focus) -> Bool {
+    lhs.pid == rhs.pid && CFEqual(lhs.window, rhs.window)
+  }
+  @MainActor static func current() -> Focus? {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.035)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+      let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return Focus(pid: pid, window: value as! AXUIElement)
+  }
+  #endif
 }

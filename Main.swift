@@ -35,7 +35,7 @@ struct Edit: View {
       } else {
         if p.system[slot.id] == nil, slot.trigger != nil, p.base != nil {
           Text("选择快捷键后立即生效。").font(.callout).foregroundStyle(.secondary)
-          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+          LazyVGrid(columns: [GridItem(.fixed(134)), GridItem(.fixed(134))]) {
             ForEach(commands.indices, id: \.self) { i in
               Button {
                 let key = commands[i].1
@@ -77,6 +77,8 @@ struct Edit: View {
         }
       }
     }.padding(18).frame(width: 328)
+      .onExitCommand { dismiss() }
+      .background(Color.clear.contentShape(Rectangle()).onTapGesture { dismiss() })
   }
 }
 struct Cell: View {
@@ -139,6 +141,7 @@ struct Board: View {
   @StateObject var p = Panel.shared
   @State private var more = false
   @Environment(\.scenePhase) var phase
+  @Environment(\.dismissWindow) private var dismissWindow
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
@@ -148,12 +151,12 @@ struct Board: View {
           Text("触控板手势总览").foregroundStyle(.secondary)
         }
         Spacer()
-        if !p.trusted { Button("允许辅助功能") { accessSettings() }.buttonStyle(.borderedProminent) }
+        if !p.trusted { Button("允许辅助功能") { PermissionGuide.shared.show() }.buttonStyle(.borderedProminent) }
         Label(p.serviceTitle, systemImage: "circle.fill").font(.caption).foregroundStyle(
           p.running && p.filterReady ? teal : amber)
         Button {
           p.reload()
-          p.status = "已刷新"
+          if p.base != nil { p.status = "已刷新" }
         } label: {
           Image(systemName: "arrow.clockwise")
         }.help("重新读取系统和手势配置")
@@ -194,66 +197,70 @@ struct Board: View {
       Divider()
       HStack {
         Image(systemName: "waveform").foregroundStyle(teal)
-        Text(p.watching ? "最近识别 · " + (p.latest?.title ?? "等待手势") : "触控板未连接")
+        Text(p.deviceTitle)
         Spacer()
         Text(p.status.isEmpty ? "轻点阈值 \(Int((p.minimum*1000).rounded())) ms" : p.status)
           .foregroundStyle(.secondary).lineLimit(1)
       }.padding(.top, 14)
     }.padding(24).frame(minWidth: 850, minHeight: 650)
-      .background(Color(nsColor: .windowBackgroundColor))
+      .background(Color(nsColor: .windowBackgroundColor).onTapGesture { PermissionGuide.shared.close() })
       .disabled(p.busy)
-      .onChange(of: phase) { _, v in if v == .active { p.reload() } }
-  }
-}
-func accessSettings() {
-  if let url = URL(
-    string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-  {
-    NSWorkspace.shared.open(url)
+      .onExitCommand { dismissWindow(id: "board") }
+      .onChange(of: phase) { _, v in
+        if v == .active { DispatchQueue.main.async { p.reload() } }
+      }
   }
 }
 extension Panel {
   var serviceTitle: String {
     if !trusted { return "等待授权" }
     if paused { return "手势已暂停" }
+    if running && !filterEnabled { return "滚动过滤已手动关闭" }
     if running && !filterReady { return "滚动过滤未启用" }
     return running ? "手势服务运行中" : "手势服务未就绪"
-  }
-  func reconnect() {
-    watching = Multitouch.start()
-    refreshPermission()
   }
 }
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
   var timer: Timer?
+  private var lockFD: Int32 = -1
+  private func claimService() -> Bool {
+    let ids = ["local.lester.EasyTracker", "io.github.vkuajing.EasyTracker", "local.lester.EasyTracker.isolated"]
+    guard let own = Bundle.main.bundleIdentifier, ids.contains(own) else { return false }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("EasyTracker-service.lock")
+    lockFD = open(file.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { return false }
+    return !NSWorkspace.shared.runningApplications.contains {
+      $0.processIdentifier != getpid() && ids.contains($0.bundleIdentifier ?? "")
+    }
+  }
+  @objc func changedTarget(_ note: Notification) { Detector.cancelAll() }
   func applicationDidFinishLaunching(_ notification: Notification) {
     let p = Panel.shared
+    guard claimService() else { NSApp.terminate(nil); return }
     p.begin()
     let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(self, selector: #selector(changedTarget(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
     center.addObserver(
       self, selector: #selector(wake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
-    if !UserDefaults.standard.bool(forKey: "loginMigrated") {
+    center.addObserver(self, selector: #selector(sleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+    if domain == "local.lester.EasyTracker" && !UserDefaults.standard.bool(forKey: "loginMigrated") {
       do {
         if SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }
         UserDefaults.standard.set(true, forKey: "loginMigrated")
       } catch { p.status = "请在菜单栏开启登录启动" }
     }
-    if !p.trusted {
-      _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
+      MainActor.assumeIsolated { p.poll() }
     }
-    timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-      Task { @MainActor in
-        if p.trusted != AXIsProcessTrusted() || (p.running && !p.filterReady) {
-          p.refreshPermission()
-        }
-      }
-    }
+    timer?.tolerance = 1
   }
-  @objc func wake(_ note: Notification) { Panel.shared.reconnect() }
+  @objc func sleep(_ note: Notification) { Panel.shared.suspend() }
+  @objc func wake(_ note: Notification) { Panel.shared.wake() }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   func applicationWillTerminate(_ n: Notification) {
+    PermissionGuide.shared.close()
     timer?.invalidate()
-    Multitouch.stop()
+    Panel.shared.suspend()
   }
 }
 struct Tray: View {
@@ -266,14 +273,30 @@ struct Tray: View {
       openWindow(id: "board")
       NSApp.activate(ignoringOtherApps: true)
     }
-    if !p.trusted { Button("允许辅助功能") { accessSettings() } }
+    if !p.trusted { Button("允许辅助功能") { PermissionGuide.shared.show() } }
     Button(p.paused ? "恢复手势" : "暂停手势") {
-      Detector.shared.reset()
       p.paused.toggle()
-      p.refreshPermission()
+      p.reconnect()
     }
     Toggle("显示快捷键提示", isOn: Binding(get: { !hideHUD }, set: { hideHUD = !$0 }))
+    Menu("诊断") {
+      Toggle("定时检查", isOn: Binding(get: { p.polling }, set: {
+        p.polling = $0
+        if $0 { p.poll() }
+      }))
+      Toggle("滚动过滤", isOn: Binding(get: { p.filterEnabled }, set: {
+        p.filterEnabled = $0
+        p.refreshPermission()
+      }))
+      Button("查看计数") {
+        let g = ScrollGuard.shared
+        if p.base != nil {
+          p.status = "权限检查 \(p.checks) · 设备检查 \(p.healthChecks) · 过滤创建 \(g.creations) · 禁用 \(g.disables)"
+        }
+      }
+    }
     Button("重新连接触控板") { p.reconnect() }
+    if domain == "local.lester.EasyTracker" {
     Button(SMAppService.mainApp.status == .enabled ? "关闭登录启动" : "开启登录启动") {
       do {
         if SMAppService.mainApp.status == .enabled {
@@ -282,6 +305,7 @@ struct Tray: View {
           try SMAppService.mainApp.register()
         }
       } catch { p.status = error.localizedDescription }
+    }
     }
     Divider()
     Button("退出 Easy Tracker") { NSApp.terminate(nil) }.keyboardShortcut("q")

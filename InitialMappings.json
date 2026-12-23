@@ -83,5 +83,22 @@
       }
     },
     "enabled": true
+  },
+  {
+    "id": "645e0cbe-a323-47bf-a4fc-01881f49748a",
+    "trigger": {
+      "fingers": 5,
+      "motion": "tap"
+    },
+    "action": {
+      "key": {
+        "_0": {
+          "keyCode": 7,
+          "modifiers": 1048576,
+          "key": "X"
+        }
+      }
+    },
+    "enabled": true
   }
 ]

@@ -2,9 +2,10 @@ import SwiftUI
 import simd
 
 #if VERIFY
+  private var testValues: [String: Any] = [:]
   let domain = "local.easytracker.test." + UUID().uuidString
 #else
-  let domain = "io.github.vkuajing.EasyTracker"
+  let domain = Bundle.main.bundleIdentifier ?? "local.lester.EasyTracker.isolated"
 #endif
 let commands: [(String, KeyCombo)] = [
   ("框选截图", .init(keyCode: 21, modifiers: 1_441_792, key: "4")),
@@ -39,7 +40,18 @@ struct Slot: Identifiable, Equatable {
   }
 }
 func readPref(_ d: String, _ k: String) -> Any? {
-  CFPreferencesCopyAppValue(k as CFString, d as CFString)
+  #if VERIFY
+  return d == domain ? testValues[k] : nil
+  #else
+  return CFPreferencesCopyAppValue(k as CFString, d as CFString)
+  #endif
+}
+func savePref(_ key: String, _ value: Any?) {
+  #if VERIFY
+  testValues[key] = value
+  #else
+  CFPreferencesSetAppValue(key as CFString, value as CFPropertyList?, domain as CFString)
+  #endif
 }
 func native() -> [String: String] {
   let domains = [
@@ -92,31 +104,42 @@ func native() -> [String: String] {
   @Published var running = false
   var base: Data?
   var minimum = 0.08
+  static func threshold(_ raw: Double) -> Double {
+    raw.isFinite && (0.045...0.6).contains(raw) ? raw : 0.08
+  }
+  static let invalid = "配置无效，已停止手势和编辑"
   func reload() {
     guard !busy else { return }
+    #if !VERIFY
     for d in [
       domain, "com.apple.dock", "com.apple.driver.AppleBluetoothMultitouch.trackpad",
       "com.apple.AppleMultitouchTrackpad",
     ] { CFPreferencesAppSynchronize(d as CFString) }
-    system = native()
-    refreshPermission()
-    minimum = readPref(domain, "minTapDuration") as? Double ?? 0.08
+    #endif
+    let current = native()
+    if current != system { system = current }
+    minimum = Self.threshold(readPref(domain, "minTapDuration") as? Double ?? 0.08)
     guard let b = readPref(domain, "mappings") as? Data,
-      let a = try? JSONDecoder().decode([Mapping].self, from: b)
+      let a = try? JSONDecoder().decode([Mapping].self, from: b),
+      a.allSatisfy({ (3...5).contains($0.trigger.fingers) }),
+      Set(a.filter(\.enabled).map(\.trigger)).count == a.filter(\.enabled).count
     else {
       base = nil
-      running = false
-      status = "未读到手势配置，已暂停编辑"
+      maps = []
+      stopService()
+      status = Self.invalid
       return
     }
     base = b
-    maps = a
+    if maps != a { maps = a }
+    if status == Self.invalid { status = "" }
     refreshPermission()
   }
   func binding(_ s: Slot) -> Mapping? { maps.first { $0.enabled && $0.trigger == s.trigger } }
   func change(_ s: Slot, _ combo: KeyCombo?) async {
     guard !busy, let trigger = s.trigger, let b = base, locks[s.id] == nil else { return }
     reload()
+    guard base != nil else { return }
     guard b == base, combo == nil || system[s.id] == nil else {
       status = "设置已变化，请重新核对"
       return
@@ -136,14 +159,18 @@ func native() -> [String: String] {
       #else
         let folder = FileManager.default.urls(
           for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(
-            "Easy Tracker")
+            domain)
       #endif
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       try b.write(to: folder.appendingPathComponent("previous.json"), options: .atomic)
+      #if !VERIFY
       CFPreferencesAppSynchronize(domain as CFString)
+      #endif
       if (readPref(domain, "mappings") as? Data) == b {
-        CFPreferencesSetAppValue("mappings" as CFString, data as CFData, domain as CFString)
+        savePref("mappings", data)
+        #if !VERIFY
         CFPreferencesAppSynchronize(domain as CFString)
+        #endif
       }
       status = (readPref(domain, "mappings") as? Data) == data ? "已更新 · " + s.title : "设置已变化，请核对"
     } catch { status = "更新失败 · " + error.localizedDescription }
@@ -151,11 +178,83 @@ func native() -> [String: String] {
   @Published var paused = false
   @Published var trusted = false
   @Published var filterReady = false
+  @Published private var noDevices = false
+  var deviceTitle: String {
+    if base == nil { return "请检查手势配置" }
+    if !trusted { return "等待辅助功能授权" }
+    if paused { return "手势已暂停" }
+    if sleeping { return "等待唤醒" }
+    if watching { return "最近识别 · " + (latest?.title ?? "等待手势") }
+    return noDevices ? "触控板未连接" : "触控板服务未就绪"
+  }
+  private var sleeping = false
+  private var retry = RetryDelay()
+  private var started = false
+  @Published var polling = true
+  @Published var filterEnabled = true
+  private(set) var checks = 0
+  private(set) var healthChecks = 0
+  private var checking = false
+  func poll() {
+    guard polling, !paused else { return }
+    refreshPermission()
+  }
   func refreshPermission() {
-    trusted = AXIsProcessTrusted()
-    if trusted && status.hasPrefix("未发送") { status = "" }
-    running = trusted && watching && !paused && base != nil
-    ScrollGuard.shared.update(self)
+    #if !VERIFY
+    guard started, !sleeping, !checking else { return }
+    checking = true
+    defer { checking = false }
+    checks += 1
+    checkService(allowed: AXIsProcessTrusted(), now: ProcessInfo.processInfo.systemUptime)
+    #endif
+  }
+
+  func checkService(allowed: Bool, now: Double) {
+    if trusted != allowed {
+      trusted = allowed
+      retry = RetryDelay()
+    }
+
+    let wanted = trusted && !paused && !sleeping && base != nil
+    if wanted && watching { healthChecks += 1 }
+    if !wanted || (watching && !Multitouch.healthy()) {
+      stopService()
+    }
+    if wanted && !watching && retry.due(now) {
+      if Multitouch.start() {
+        watching = true
+        retry.succeeded(now)
+      } else {
+        retry.failed(now)
+      }
+    }
+    let missing = wanted && !watching && Multitouch.emptyList
+    if noDevices != missing { noDevices = missing }
+    if watching { retry.succeeded(now) }
+    if running != watching { running = watching }
+    ScrollGuard.shared.update(self, now: now)
+  }
+  private func stopService() {
+    if running { running = false }
+    ScrollGuard.shared.stop(self)
+    if watching {
+      Multitouch.stop()
+      watching = false
+    }
+  }
+  func suspend() {
+    sleeping = true
+    stopService()
+  }
+  func reconnect() {
+    stopService()
+    retry = RetryDelay()
+    refreshPermission()
+  }
+  func wake() {
+    guard sleeping else { return }
+    sleeping = false
+    reconnect()
   }
   func begin() {
     if readPref(domain, "mappings") == nil,
@@ -163,13 +262,14 @@ func native() -> [String: String] {
       let data = try? Data(contentsOf: file),
       (try? JSONDecoder().decode([Mapping].self, from: data)) != nil
     {
-      CFPreferencesSetAppValue("mappings" as CFString, data as CFData, domain as CFString)
-      CFPreferencesSetAppValue("minTapDuration" as CFString, 0.08 as CFNumber, domain as CFString)
+      savePref("mappings", data)
+      savePref("minTapDuration", 0.08)
+      #if !VERIFY
       CFPreferencesAppSynchronize(domain as CFString)
+      #endif
     }
+    started = true
     reload()
-    watching = Multitouch.start()
-    refreshPermission()
   }
   func executable(_ s: Slot) -> Mapping? {
     guard running, !busy, system[s.id] == nil, locks[s.id] == nil else { return nil }
@@ -177,7 +277,8 @@ func native() -> [String: String] {
   }
   var flash: Task<Void, Never>?
   func observe(_ slot: Slot) {
-    latest = slot
+    guard slot.n >= 3 else { return }
+    if latest != slot { latest = slot }
     highlight = slot
     flash?.cancel()
     flash = Task {

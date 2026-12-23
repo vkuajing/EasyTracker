@@ -1,6 +1,6 @@
 <img src="assets/AppIcon.svg" alt="Easy Tracker" width="96" height="96">
 
-# Easy Tracker
+# Easy Tracker 2.1.0 (7)
 
 **Mac 触控板手势管理工具 · A trackpad gesture manager for macOS**
 
@@ -17,31 +17,28 @@ Easy Tracker maps trackpad gestures to keyboard shortcuts on Apple silicon Macs.
 | 三指左滑 | 复制 | ⌘C |
 | 三指右滑 | 粘贴 | ⌘V |
 | 四指轻点 | 回车 | Return |
+| 五指轻点 | 剪切 | ⌘X |
 
-四指轻点会在当前应用按下回车，可能直接发送消息或确认对话框。可在总览中取消该绑定。全选、复制、粘贴会短暂显示快捷键提示，可在菜单栏关闭。
+五指轻点可能剪切选中内容。四指轻点会在当前应用按下回车，可能直接发送消息或确认对话框。可在总览中取消该绑定。全选、复制、粘贴会短暂显示快捷键提示，可在菜单栏关闭。
 
-## 从源码运行
+## 辅助功能授权
 
-需要 Apple 芯片、macOS 15 或更高版本以及 Xcode 命令行工具。已在 macOS 26 上使用 macOS 26 SDK 验证构建。首次安装命令行工具可运行 `xcode-select --install`。
+在总览或菜单栏点「允许辅助功能」，系统设置和引导浮窗会一起打开。打开 Easy Tracker 的开关。如果列表中没有它，可把浮窗中的应用图标拖到列表，或点「在访达中显示」找到文件。也可以点「+」，按 ⇧⌘G，输入 `~/Applications/Easy Tracker.app`。若安装在别处，请使用浮窗显示的实际路径。
 
-```bash
-git clone https://github.com/vkuajing/EasyTracker.git
-cd EasyTracker
-bash verify.sh
-bash build.sh
-```
+授权后浮窗会显示完成状态。聚焦浮窗时按 Esc，或点浮窗空白处即可关闭。等待授权、暂停和设备服务故障会分别提示。
 
-1. 将 `build/Easy Tracker.app` 拖到「应用程序」后打开。请先退出其他使用相同手势的工具。
-2. 在「系统设置 → 隐私与安全性 → 辅助功能」允许 Easy Tracker 发送快捷键。构建使用本机临时签名，重新编译后可能需要重新授权。
-3. 查看总览中的系统锁定项。如果三指上滑已经用于调度中心，可在「系统设置 → 触控板 → 更多手势」将调度中心改为四指。桌面切换也建议使用四指。
-4. 首次启动会尝试注册登录启动项，可在菜单栏关闭。退出应用会停止手势服务。
+## 隔离构建
+
+使用 Apple 芯片、macOS 15 及以上及命令行工具。运行 bash verify.sh 做无界面模拟测试，bash build.sh 输出到独立 build/isolated.* 目录并严格验签。SIGN_IDENTITY 可指定已有签名身份，缺省临时签名。构建不会安装应用。不要与在用版本同时启动。默认隔离包使用 local.lester.EasyTracker.isolated，不注册登录项，不自动发起授权提示。
+
+本机正式候选包需使用 build.sh 指定的固定签名身份，设置 SIGN_IDENTITY 后运行 `bash build.sh release-candidate`。生成的包使用 local.lester.EasyTracker，位于 `build/release-candidate/`。脚本不会覆盖已有候选目录或安装应用。
 
 ## 使用边界
 
 - 支持自定义三至五指轻点、长按和方向滑动。系统手势根据本机偏好推断，手动锁定仅在应用内有效。双指和双击格子仅供查看或标注。
 - 触点在本机处理，应用不读取剪贴板内容，不保存截图。滚动过滤用于减少三指横滑和系统翻页冲突，部分应用仍可能有不同表现。
 - 使用 macOS 非公开的 MultitouchSupport 框架。系统升级后，手势识别和系统设置检测可能发生变化。
-- 当前发布源码。测试使用独立偏好设置和模拟按键，不发送真实快捷键。
+- 当前发布源码。测试使用内存中的测试配置和模拟按键，不发送真实快捷键。
 
 ## 致谢与许可
 
