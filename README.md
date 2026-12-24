@@ -1,3 +1,7 @@
+> **已归档（只读）**：Easy Tracker 已并入统一外设管理客户端 **KeyDeck**（作为独立无头 Magic Trackpad 模块继续维护）。本仓库已归档为只读，以保留 MIT 历史记录。
+>
+> **Archived (read-only)**: Easy Tracker has been merged into **KeyDeck** (maintained as a standalone headless Magic Trackpad module). This repository is archived read-only to preserve its MIT history.
+
 <img src="assets/AppIcon.svg" alt="Easy Tracker" width="96" height="96">
 
 # Easy Tracker 2.1.0 (7)
